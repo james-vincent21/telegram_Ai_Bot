@@ -26,8 +26,86 @@ const TICKET_STATUS = {
   closed: "⚫️ Closed",
 };
 
+/** "৳500" / "$5" / "$12.50" */
+function walletMoney(amount, currency) {
+  const n = Number(amount || 0);
+  return currency === "BDT" ? `৳${n.toLocaleString("en-US", { maximumFractionDigits: 0 })}` : usd(n).replace(/\.00$/, "");
+}
+const usd = (n) => `$${Number(n || 0).toFixed(2)}`;
+
+const WALLET_TX = {
+  topup: { label: "Recharge", icon: "➕" },
+  credit: { label: "Credit from support", icon: "🎁" },
+  refund: { label: "Refund", icon: "↩️" },
+  purchase: { label: "Purchase", icon: "🛒" },
+  debit: { label: "Taken back by support", icon: "➖" },
+};
+
+function walletTxLine(t) {
+  const { label, icon } = WALLET_TX[t.type] || { label: t.type, icon: "•" };
+  const state = t.status === "pending" ? " · <i>waiting for payment</i>" : t.status === "failed" ? " · <i>not completed</i>" : "";
+  const sign = t.amountUsd < 0 ? "−" : "+";
+  return `${t.status === "completed" ? icon : t.status === "pending" ? "⚪️" : "🔴"} ${label} <b>${sign}${usd(Math.abs(t.amountUsd))}</b> · ${fmtDate(t.createdAt)}${state}`;
+}
+
+function walletBonusLine(w) {
+  return w.bonus?.percent > 0
+    ? `🎁 <b>${w.bonus.percent}% bonus</b> on recharges from ${walletMoney(w.bonus.threshold.BDT, "BDT")} / ${usd(w.bonus.threshold.USD)}`
+    : "";
+}
+
 module.exports = {
   esc,
+
+  // ---------- Wallet ----------
+  walletButton: "👛 Wallet",
+  walletMoney,
+  walletHome: (w) =>
+    `👛 <b>MY WALLET</b>\n${LINE}\n\n` +
+    `<blockquote>💰 <b>Balance: ${usd(w.balanceUsd)}</b>\n` +
+    `≈ ${walletMoney(w.balanceBdt, "BDT")} <i>(1 USD = ৳${w.bdtPerUsd})</i></blockquote>\n\n` +
+    `Recharge once, then pay for proxies with one tap.\n` +
+    `${walletBonusLine(w)}` +
+    `${w.transactions?.length ? `\n\n🧾 <b>Recent activity</b>\n${w.transactions.slice(0, 6).map(walletTxLine).join("\n")}` : ""}`,
+  walletChooseMethod: (w) =>
+    `➕ <b>RECHARGE WALLET</b>\n${LINE}\n\n` +
+    `Balance: <b>${usd(w.balanceUsd)}</b>\n${walletBonusLine(w)}\n\n` +
+    `How do you want to pay?`,
+  walletChooseAmount: (label, currency, w) =>
+    `➕ <b>RECHARGE WALLET</b>\n<i>${label}</i>\n${LINE}\n\n` +
+    `Choose an amount.\n` +
+    `<i>Minimum ${walletMoney(w.minTopup[currency], currency)}, maximum ${walletMoney(w.maxTopup[currency], currency)}.</i>\n` +
+    `${currency === "BDT" ? `<i>Added to your wallet in dollars: 1 USD = ৳${w.bdtPerUsd}.</i>\n` : ""}` +
+    `${walletBonusLine(w)}`,
+  walletTypeAmount: (currency) =>
+    `✍️ <b>Type the amount</b> in ${currency === "BDT" ? "taka, for example <code>750</code>" : "dollars, for example <code>12.50</code>"} and send it.`,
+  walletAmountInvalid: (currency) =>
+    `🤔 That isn't an amount I can use. Send ${currency === "BDT" ? "a whole taka amount, like <code>750</code>" : "a dollar amount, like <code>12.50</code>"}.`,
+  walletMethodUnavailable: `😕 <b>This method isn't available right now.</b>\n\nPlease choose another one.`,
+  walletStartError: (reason) => `😕 <b>Couldn't start the recharge</b>\n\n${esc(reason)}\nNothing was charged.`,
+  walletPay: (label, amount, currency, method) =>
+    `💳 <b>RECHARGE ${walletMoney(amount, currency)}</b>\n<i>${label}</i>\n${LINE}\n\n` +
+    `Tap the button below to pay.\n` +
+    `${method === "binance" ? "Send the USDT to our Pay ID, then enter your Binance <b>Order ID</b> on that page.\n" : ""}\n` +
+    `⚡ You'll get a message here as soon as the money is in your wallet.`,
+  walletRecharged: (t, balanceUsd) =>
+    `✅ <b>Wallet recharged</b>\n${LINE}\n\n` +
+    `<blockquote>➕ Added: <b>${usd(t.amountUsd)}</b>${t.bonusUsd > 0 ? ` <i>(includes ${usd(t.bonusUsd)} bonus)</i>` : ""}\n` +
+    `💰 Balance: <b>${usd(balanceUsd)}</b></blockquote>`,
+  walletRechargeFailed: (t) =>
+    t.method === "binance"
+      ? `⏳ <b>Recharge under review</b>\n\nYour Binance payment arrived in a coin we can't add automatically. Our team will check it and add it to your wallet.`
+      : `🔴 <b>Recharge not completed</b>\n\nThe ${walletMoney(t.paidAmount, t.paidCurrency)} payment was cancelled, expired or failed, so nothing was added. If money left your account, contact /support.`,
+  walletOrderPaid: (order, status) =>
+    `✅ <b>${status === "PROCESSING" ? "Confirming your wallet payment" : `Paid ${usd(order.amountUsd)} from your wallet`}</b>\n\n` +
+    `<blockquote>📦 ${esc(order.productName)} · ${esc(order.variationName)}\n🆔 <code>${order.orderId}</code></blockquote>\n\n` +
+    `${status === "DELIVERED" ? "🔑 Your proxy is in the message below." : "⏳ Your proxy will arrive in this chat shortly."}`,
+  walletInsufficient: (order, reason) =>
+    `👛 <b>Not enough balance</b>\n\n${esc(reason)}\n\n<i>Order <code>${order.orderId}</code> is still open. Recharge, then try again.</i>`,
+  walletPayError: (reason) => `😕 <b>Couldn't pay from your wallet</b>\n\n${esc(reason)}`,
+  walletRefunded: (order) =>
+    `↩️ <b>Refunded to your wallet</b>\n\nOrder <code>${order.orderId}</code> could not be delivered, so <b>${usd(order.amountUsd)}</b> is back in your wallet. Sorry about that!`,
+
   ticketStatus: (s) => TICKET_STATUS[s] || s,
 
   // ---------- Mini App shop ----------
@@ -167,7 +245,7 @@ module.exports = {
     `💰 <b>Total:</b> ${totals}\n` +
     `${feePercent > 0 ? `<i>Includes the ${feePercent}% service fee.</i>\n` : ""}${THIN}\n` +
     `💳 Tap <b>Pay Now</b> — the payment page opens and asks how you want to pay:\n` +
-    `bKash / Nagad, or crypto (USDT, BTC…).\n\n` +
+    `bKash / Nagad, Binance Pay, crypto (USDT, BTC…) or your 👛 wallet.\n\n` +
     `⚡ Your proxy will appear in this chat as soon as payment is confirmed.`,
   payNowButton: (totals) => `💳 Pay Now · ${totals}`,
   choosePayment: (brandName, planLabel, orderId, quantity = 1, feePercent = 0) =>

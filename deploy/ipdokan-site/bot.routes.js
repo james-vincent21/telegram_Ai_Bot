@@ -7,6 +7,16 @@
 //   POST /api/bot/orders/:id/failed   the payment failed / was cancelled -> "Payment failed", stock returned
 //   POST /api/bot/orders/:id/cancel   release the reservation
 //   GET  /api/bot/orders/:id          status + delivered codes (supplier orders can arrive later)
+//   GET  /api/bot/payment-methods     methods the bot may offer, as on the website checkout
+// Wallet and Binance Pay run through the website's own controllers, with the Telegram user as the customer,
+// so balances, limits, bonus and "never used twice" checks are the same as on the website:
+//   GET  /api/bot/wallet                      balance, limits, bonus and last transactions (?telegramId=)
+//   POST /api/bot/wallet/topups               start a recharge -> { url, topupId }
+//   POST /api/bot/wallet/topups/:id/confirm   check a recharge with its gateway
+//   POST /api/bot/orders/:id/wallet           pay an order from the wallet
+//   POST /api/bot/orders/:id/binance          start Binance Pay for an order -> { url } (carries the ref)
+//   GET  /api/bot/binance/:ref                Pay ID, QR and amount (?telegramId=)
+//   POST /api/bot/binance/:ref/confirm        check the Binance Order ID the customer entered
 //
 // Security: requires the X-Bot-Secret header (BOT_API_SECRET in .env, 32+ characters) and is only
 // accepted on direct local connections (127.0.0.1:4000). Anything that came through nginx carries
@@ -22,6 +32,9 @@ import { Order } from "../models/order.model.js";
 import { ProductActivity } from "../models/product-activity.model.js";
 import { cancelOrder, createOrder, fulfillPaidOrder, releaseReservedStock } from "../controllers/store.controller.js";
 import { verifyCryptomusInvoice } from "../controllers/cryptomus.controller.js";
+import { binancePaymentInfo, confirmBinancePayment, createBinancePayment } from "../controllers/binance.controller.js";
+import { confirmTopup, createTopup, getWallet, payWithWallet } from "../controllers/wallet.controller.js";
+import { config } from "../config/env.js";
 import { notifyAdmins } from "../lib/realtime.js";
 
 const router = Router();
@@ -43,9 +56,11 @@ const telegramUser = (body) => {
   return id ? { id: `telegram:${id}`, name: String(body?.name || `Telegram ${id}`).slice(0, 80), email: `tg${id}@telegram.ipdokan.com` } : null;
 };
 
-const BOT_METHODS = ["zinipay", "cryptomus"];
-const METHOD_LABEL = { zinipay: "ZiniPay", cryptomus: "Cryptomus" };
-const botMethod = (value) => (BOT_METHODS.includes(value) ? value : "");
+// Payments the bot takes itself and reports as paid. Binance Pay and wallet payments are never accepted
+// this way: they are verified (or charged) here on the website.
+const BOT_PAID_METHODS = ["zinipay", "cryptomus"];
+const METHOD_LABEL = { zinipay: "ZiniPay", cryptomus: "Cryptomus", binance: "Binance Pay", wallet: "Wallet" };
+const botMethod = (value) => (Object.hasOwn(METHOD_LABEL, String(value)) ? value : "");
 // ZiniPay reports the wallet used ("bkash", "nagad", ...).
 const channelOf = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9 _-]/g, "").slice(0, 40);
 
@@ -59,7 +74,36 @@ const view = (order) => ({
   supplierDeliveryPending: Boolean(order.supplierDeliveryPending),
   supplierError: order.supplierError || "",
   paymentFailure: order.paymentFailure || "",
+  onHold: Boolean(order.onHold),
+  // The wallet was charged for this order. When the order is cancelled too, the money went back.
+  walletCharged: Boolean(order.walletTransactionId),
 });
+
+// Runs a website controller as the Telegram user named in the request.
+const asTelegramUser = (handler) => (req, res, next) => {
+  const user = telegramUser(req.method === "GET" ? req.query : req.body);
+  if (!user) return res.status(400).json({ error: "telegramId is required." });
+  req.user = user;
+  return handler(req, res, next);
+};
+// The same, for the one order in the address. The controllers check that it belongs to the user.
+const forOrder = (handler) => asTelegramUser((req, res, next) => {
+  req.body = { orderIds: [req.params.id] };
+  return handler(req, res, next);
+});
+
+router.get("/payment-methods", (_req, res) => {
+  const methods = [config.zinipayApiKey && "zinipay", config.binanceEnabled && "binance", config.cryptomusEnabled && "cryptomus"].filter(Boolean);
+  res.json({ methods: methods.length ? [...methods, "wallet"] : [] });
+});
+
+router.get("/wallet", asTelegramUser(getWallet));
+router.post("/wallet/topups", asTelegramUser(createTopup));
+router.post("/wallet/topups/:id/confirm", asTelegramUser(confirmTopup));
+router.get("/binance/:ref", asTelegramUser(binancePaymentInfo));
+router.post("/binance/:ref/confirm", asTelegramUser(confirmBinancePayment));
+router.post("/orders/:id/wallet", forOrder(payWithWallet));
+router.post("/orders/:id/binance", forOrder(createBinancePayment));
 
 // Create: same rules, prices, stock reservation and supplier flow as the website checkout.
 router.post("/orders", (req, res, next) => {
@@ -92,7 +136,7 @@ router.post("/orders/:id/paid", async (req, res, next) => {
     const method = botMethod(req.body?.method);
     const reference = String(req.body?.reference || "").slice(0, 200);
     const channel = channelOf(req.body?.channel);
-    if (!method || !reference) return res.status(400).json({ error: "method and reference are required." });
+    if (!BOT_PAID_METHODS.includes(method) || !reference) return res.status(400).json({ error: "method and reference are required." });
     const order = await Order.findOne({ _id: req.params.id, userId: /^telegram:/ });
     if (!order) return res.status(404).json({ error: "Order not found." });
     let fulfilError = "";
@@ -125,7 +169,7 @@ router.post("/orders/:id/failed", async (req, res, next) => {
     const channel = channelOf(req.body?.channel);
     const reason = String(req.body?.reason || "").trim().slice(0, 200) || `${METHOD_LABEL[method] || "Payment"}: not completed`;
     const order = await Order.findOneAndUpdate(
-      { _id: req.params.id, status: "pending", userId: /^telegram:/ },
+      { _id: req.params.id, status: "pending", userId: /^telegram:/, walletTransactionId: { $in: ["", null] } },
       { $set: { status: "cancelled", paymentFailure: reason, ...(method ? { paymentMethod: method } : {}), ...(channel ? { zinipayPaymentChannel: channel } : {}) } },
       { new: true },
     );

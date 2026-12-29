@@ -11,7 +11,10 @@ const INPUT_TTL_MS = 15 * 60 * 1000;
 // telegramId -> { mode: "new" | "reply", ticketId?, until }
 const waitingForText = new Map();
 
+const clearTicketInput = (telegramId) => waitingForText.delete(telegramId);
+
 function startInput(telegramId, mode, ticketId) {
+  require("./wallet").clearWalletInput(telegramId); // the newest question gets the answer
   waitingForText.set(telegramId, { mode, ticketId, until: Date.now() + INPUT_TTL_MS });
 }
 
@@ -151,4 +154,4 @@ function registerTicketTextHandler(bot) {
   });
 }
 
-module.exports = { registerTicketHandlers, registerTicketTextHandler };
+module.exports = { registerTicketHandlers, registerTicketTextHandler, clearTicketInput };

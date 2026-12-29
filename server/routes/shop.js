@@ -13,19 +13,12 @@ const {
   createTelegramOrder,
   startPayment,
   payLink,
-  availableGateways,
+  methodsForOrder,
   GATEWAYS,
   OrderError,
   MAX_QUANTITY,
 } = require("../../services/orderService");
 
-/** Payment methods this order can use: [{id, label, amount, currency}] */
-function methodsFor(order) {
-  return availableGateways()
-    .map((id) => ({ id, label: GATEWAYS[id].label, currency: GATEWAYS[id].currency }))
-    .map((m) => ({ ...m, amount: m.currency === "USD" ? order.amountUsd : order.amount }))
-    .filter((m) => m.amount > 0);
-}
 const strings = require("../../bot/config/strings");
 const keyboards = require("../../bot/keyboards");
 const { bot } = require("../../bot/index");
@@ -157,7 +150,7 @@ router.post("/orders", async (req, res) => {
       source: "shop",
     });
 
-    const methods = methodsFor(order);
+    const methods = await methodsForOrder(order);
 
     const checkoutUrl = payLink(order.orderId);
     const totals = [`${order.amount} ৳`, ...(methods.some((m) => m.currency === "USD") ? [`$${order.amountUsd}`] : [])].join(" / ");
@@ -169,7 +162,7 @@ router.post("/orders", async (req, res) => {
         strings
           .checkoutReady(order.productName, order.variationName, order.orderId, order.quantity, totals, order.serviceFeePercent)
           .replace(/%%STEPS:\d%%\n?/, ""),
-        { parse_mode: "HTML", ...keyboards.checkoutKeyboard(checkoutUrl, order.orderId, totals) },
+        { parse_mode: "HTML", ...keyboards.checkoutKeyboard(checkoutUrl, order.orderId, totals, methods.find((m) => m.id === "wallet")?.amount) },
       )
       .catch(() => {});
 
@@ -187,6 +180,8 @@ router.post("/orders/:orderId/pay", async (req, res) => {
   if (!GATEWAYS[method]) return res.status(400).json({ error: "Invalid payment method" });
   try {
     const ip = String(req.get("x-real-ip") || "").trim();
+    // The wallet is only charged after "Confirm" on the checkout page
+    if (method === "wallet") return res.json({ paymentUrl: payLink(req.params.orderId, method) });
     const { amount, currency } = await startPayment(req.params.orderId, req.tgUser.id, method, 0, { ip });
     return res.json({ paymentUrl: payLink(req.params.orderId, method), amount, currency });
   } catch (err) {

@@ -5,6 +5,7 @@ const { registerCustomerHandlers, registerFallbackHandler } = require('./handler
 const { registerAdminHandlers } = require('./handlers/admin');
 const { registerToolHandlers } = require('./handlers/tools');
 const { registerTicketHandlers, registerTicketTextHandler } = require('./handlers/tickets');
+const { registerWalletHandlers, registerWalletTextHandler } = require('./handlers/wallet');
 const { startReminderScheduler } = require('./reminders');
 const keyboards = require('./keyboards');
 const notifyAdminService = require('../services/notifyAdmin');
@@ -35,8 +36,10 @@ bot.catch((err, ctx) => {
 // Register bot modules
 registerCustomerHandlers(bot);
 registerToolHandlers(bot);
+registerWalletHandlers(bot);
 registerTicketHandlers(bot);
 registerAdminHandlers(bot);
+registerWalletTextHandler(bot);
 registerTicketTextHandler(bot); // after admin text wizard, before fallback
 registerFallbackHandler(bot); // must stay last
 
@@ -62,6 +65,7 @@ async function launchBot() {
       await bot.telegram.setMyCommands([
         { command: 'start', description: '🏠 Home & main menu' },
         { command: 'buy', description: '⚡ Buy a proxy' },
+        { command: 'wallet', description: '👛 Wallet: balance & recharge' },
         { command: 'myorders', description: '🧾 My orders & credentials' },
         { command: 'ticket', description: '🎫 Open a support ticket' },
         { command: 'tickets', description: '📂 My support tickets' },

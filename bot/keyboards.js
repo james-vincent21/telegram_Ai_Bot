@@ -57,7 +57,7 @@ function chunk(list, size) {
 /** Main persistent reply keyboard */
 function mainMenuKeyboard() {
   return Markup.keyboard([
-    [key(strings.buyProxyButton, GREEN)],
+    [key(strings.buyProxyButton, GREEN), key(strings.walletButton, BLUE)],
     [key(strings.myOrdersButton, BLUE), key(strings.supportButton)],
   ])
     .resize()
@@ -71,6 +71,7 @@ function welcomeKeyboard() {
   return Markup.inlineKeyboard([
     [cb("⚡ Start Shopping", "new_buy", GREEN)],
     ...(shop ? [[shop]] : []),
+    [cb("👛 Wallet", "wallet_open", BLUE)],
     [cb("🧾 My Orders", "open_orders", BLUE), cb("💬 Support", "open_support")],
     [cb("✖️ Exit", "nav_exit", RED)],
   ]);
@@ -200,9 +201,10 @@ function paymentMethodsKeyboard(order, methods) {
 }
 
 /** One "Pay Now" button that opens the checkout page (it asks how to pay) */
-function checkoutKeyboard(link, orderId, totals) {
+function checkoutKeyboard(link, orderId, totals, walletUsd = 0) {
   return Markup.inlineKeyboard([
     [url(strings.payNowButton(totals), link, GREEN)],
+    ...(walletUsd > 0 ? [[cb(`👛 Pay from Wallet · $${walletUsd}`, `wpay_${orderId}`, BLUE)]] : []),
     [cb(strings.cancelButtonText, `cancel_order_${orderId}`, RED)],
     [cb("🏠 Home", "go_home", GREEN)],
   ]);
@@ -269,6 +271,66 @@ function expiryReminderKeyboard(orderId) {
   return Markup.inlineKeyboard([
     [cb("🔄 Renew Now", `renew_${orderId}`, GREEN)],
     [cb("✅ Check Proxy", `check_${orderId}`, BLUE), cb("🎫 Help", "ticket_new")],
+  ]);
+}
+
+// ---------- Wallet ----------
+function walletKeyboard(canRecharge) {
+  return Markup.inlineKeyboard([
+    ...(canRecharge ? [[cb("➕ Recharge", "wallet_recharge", GREEN)]] : []),
+    [cb("🔄 Refresh", "wallet_open"), cb("⚡ Buy Proxy", "back_to_cats", GREEN)],
+    navRow(),
+  ]);
+}
+
+function walletMethodsKeyboard(methods) {
+  return Markup.inlineKeyboard([
+    ...methods.map((m) => [cb(`${m.label} · ${m.currency === "USD" ? "$ USD" : "৳ BDT"}`, `wallet_m_${m.id}`, GREEN)]),
+    navRow("wallet_open"),
+  ]);
+}
+
+/** Preset amounts (🎁 = earns the bonus) and "Other amount" */
+function walletAmountsKeyboard(method, currency, amounts, bonusFrom) {
+  const buttons = amounts.map((a) =>
+    cb(`${a >= bonusFrom ? "🎁 " : ""}${strings.walletMoney(a, currency)}`, `wallet_a_${method}_${a}`, BLUE),
+  );
+  return Markup.inlineKeyboard([
+    ...chunk(buttons, 3),
+    [cb("✍️ Other amount", `wallet_c_${method}`)],
+    navRow("wallet_recharge"),
+  ]);
+}
+
+function walletPayKeyboard(link, amount, currency, method) {
+  return Markup.inlineKeyboard([
+    [url(`💳 Pay ${strings.walletMoney(amount, currency)}`, link, GREEN)],
+    navRow(`wallet_m_${method}`),
+  ]);
+}
+
+/** Under "recharged" / "paid from wallet" messages */
+function walletDoneKeyboard() {
+  return Markup.inlineKeyboard([
+    [cb("👛 My Wallet", "wallet_open", BLUE), cb("⚡ Buy Proxy", "new_buy", GREEN)],
+    [cb("🧾 My Orders", "open_orders")],
+  ]);
+}
+
+function walletInsufficientKeyboard(orderId, link) {
+  return Markup.inlineKeyboard([
+    [cb("➕ Recharge Wallet", "wallet_recharge", GREEN)],
+    [cb("🔄 Try Wallet Again", `wpay_${orderId}`, BLUE)],
+    [url("💳 Pay another way", link)],
+    [cb(strings.cancelButtonText, `cancel_order_${orderId}`, RED)],
+  ]);
+}
+
+function checkoutRetryKeyboard(orderId, link) {
+  return Markup.inlineKeyboard([
+    [url("💳 Open checkout", link, GREEN)],
+    [cb(strings.cancelButtonText, `cancel_order_${orderId}`, RED)],
+    [cb("🏠 Home", "go_home", GREEN)],
   ]);
 }
 
@@ -342,6 +404,13 @@ function supportKeyboard(contact, website = "https://ipdokan.com") {
 }
 
 module.exports = {
+  walletKeyboard,
+  walletMethodsKeyboard,
+  walletAmountsKeyboard,
+  walletPayKeyboard,
+  walletDoneKeyboard,
+  walletInsufficientKeyboard,
+  checkoutRetryKeyboard,
   mainMenuKeyboard,
   welcomeKeyboard,
   categoriesKeyboard,

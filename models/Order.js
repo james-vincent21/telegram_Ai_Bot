@@ -92,7 +92,7 @@ const orderSchema = new mongoose.Schema(
       required: false,
       sparse: true,
     },
-    // "zinipay" | "cryptomus" | "sslcommerz"; empty until the customer picks a method
+    // "zinipay" | "binance" | "cryptomus" | "wallet" | "sslcommerz"; empty until the customer picks a method
     paymentGateway: { type: String, default: "", index: true },
     // Order in ipdokan.com's own store (its inventory reserves / sells the codes)
     siteOrderId: { type: String, default: null, index: true },

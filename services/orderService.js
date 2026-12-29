@@ -13,11 +13,15 @@ const paymentService = require("./payment");
 const zinipay = require("./zinipay");
 const cryptomus = require("./cryptomus");
 const site = require("./siteOrders");
+const wallet = require("./wallet");
 
 /** Payment methods shown to customers, in display order. */
 const GATEWAYS = {
   zinipay: { label: "💳 bKash / Nagad", currency: "BDT", configured: () => zinipay.isConfigured() },
+  // Binance Pay and the wallet are run by ipdokan.com, so only its own products can be paid with them
+  binance: { label: "🟡 Binance Pay", currency: "USD", siteOnly: true, configured: () => site.offers("binance") },
   cryptomus: { label: "🪙 Crypto (USDT)", currency: "USD", configured: () => cryptomus.isConfigured() },
+  wallet: { label: "👛 Wallet balance", currency: "USD", siteOnly: true, configured: () => site.offers("wallet") },
   sslcommerz: {
     label: "💳 Card / Mobile banking",
     currency: "BDT",
@@ -53,6 +57,15 @@ function chargeFor(order, gateway) {
   return GATEWAYS[gateway]?.currency === "USD"
     ? { amount: order.amountUsd, currency: "USD" }
     : { amount: order.amount, currency: order.currency || "BDT" };
+}
+
+/** Methods this order can be paid with: [{id, label, currency, amount}], in display order. */
+async function methodsForOrder(order) {
+  await site.refreshMethods();
+  return availableGateways()
+    .filter((id) => !GATEWAYS[id].siteOnly || site.isSiteProduct(order.wooProductId))
+    .map((id) => ({ id, label: GATEWAYS[id].label, ...chargeFor(order, id) }))
+    .filter((m) => m.amount > 0);
 }
 
 const MAX_QUANTITY = 50;
@@ -195,6 +208,7 @@ async function createTelegramOrder({ from, productId, variationId, quantity, loc
  * @returns {Promise<{order, paymentUrl: string, amount: number, currency: string}>}
  */
 async function startPayment(orderId, telegramId, gateway, attempt = 0, opts = {}) {
+  await site.refreshMethods();
   if (!GATEWAYS[gateway] || !GATEWAYS[gateway].configured()) {
     throw new OrderError("gateway", "This payment method is not available.");
   }
@@ -296,13 +310,26 @@ async function ensureSiteOrder(order, gateway, opts = {}) {
 
 /** Creates the invoice for an order already locked to `gateway`. */
 async function createGatewayInvoice(order, gateway, opts = {}) {
+  if (GATEWAYS[gateway].siteOnly && !site.isSiteProduct(order.wooProductId)) {
+    await unlockPayment(order);
+    throw new OrderError("gateway", "This product can't be paid with this method.");
+  }
   order = await ensureSiteOrder(order, gateway, opts);
   const charge = chargeFor(order, gateway);
+  // No payment page: payOrderFromWallet (server/routes/webhook.js) charges the wallet next
+  if (gateway === "wallet") return { order, paymentUrl: null, ...charge };
   const customer = { name: order.telegramFirstName || order.telegramUsername || `User ${order.telegramId}` };
   let session;
   try {
     if (gateway === "zinipay") session = await zinipay.createInvoice(order, customer);
     else if (gateway === "cryptomus") session = await cryptomus.createInvoice(order);
+    else if (gateway === "binance") {
+      // The bot's own page shows the Pay ID and takes the Binance Order ID
+      const r = await wallet.startBinanceOrder(order.siteOrderId, order.telegramId);
+      session = r.ok && r.ref
+        ? { success: true, redirectUrl: payLink(order.orderId, "binance"), invoiceId: r.ref }
+        : { success: false, error: r.error || "Binance Pay did not start" };
+    }
     else session = await paymentService.createPaymentSession(order, customer);
   } catch (err) {
     session = { success: false, error: err.message };
@@ -320,7 +347,7 @@ async function createGatewayInvoice(order, gateway, opts = {}) {
     { _id: order._id },
     { $set: { gatewayRedirectUrl: order.gatewayRedirectUrl, gatewayTransactionId: order.gatewayTransactionId } },
   );
-  if (order.siteOrderId) site.started(order.siteOrderId, gateway === "cryptomus" ? 120 : 0, gateway).catch(() => {});
+  if (order.siteOrderId) site.started(order.siteOrderId, GATEWAYS[gateway].currency === "USD" ? 120 : 0, gateway).catch(() => {});
   console.log(`[Payment] ${gateway} invoice for ${order.orderId}: ${charge.amount} ${charge.currency}`);
   return { order, paymentUrl: session.redirectUrl, ...charge };
 }
@@ -333,6 +360,8 @@ module.exports = {
   packageLabel,
   withServiceFee,
   availableGateways,
+  methodsForOrder,
+  unlockPayment,
   chargeFor,
   createTelegramOrder,
   startPayment,

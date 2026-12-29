@@ -17,14 +17,14 @@ function isConfigured() {
   return (process.env.SITE_BOT_SECRET || "").length >= 32;
 }
 
-async function call(method, path, body) {
+async function call(method, path, body, timeout = 60000) {
   try {
     const res = await axios({
       method,
       url: `${BASE_URL}${path}`,
       data: body,
       headers: { "Content-Type": "application/json", "X-Bot-Secret": process.env.SITE_BOT_SECRET },
-      timeout: 60000, // supplier orders can take a while
+      timeout, // supplier orders can take a while
     });
     return { ok: true, status: res.status, data: res.data };
   } catch (err) {
@@ -37,8 +37,27 @@ async function call(method, path, body) {
   }
 }
 
+let methods = { list: [], at: 0 };
+const METHODS_TTL = 5 * 60 * 1000;
+
 /**
- * Creates the website order. currency: "BDT" (ZiniPay) or "USD" (Cryptomus).
+ * Payment methods ipdokan.com offers the bot, cached 5 min. Binance Pay and the
+ * wallet run on the website, so they are only shown when it answers here.
+ */
+async function refreshMethods() {
+  if (!isConfigured() || Date.now() - methods.at < METHODS_TTL) return methods.list;
+  const r = await call("get", "/payment-methods", undefined, 5000);
+  // Website unreachable: keep the last answer, ask again in 30 s
+  if (r.ok) methods = { list: r.data.methods || [], at: Date.now() };
+  else methods = { list: r.status === 404 ? [] : methods.list, at: Date.now() - METHODS_TTL + 30 * 1000 };
+  return methods.list;
+}
+
+/** True when the website offers this method (as of the last refreshMethods()). */
+const offers = (method) => isConfigured() && methods.list.includes(method);
+
+/**
+ * Creates the website order. currency: "BDT" (ZiniPay) or "USD" (Cryptomus, Binance Pay, wallet).
  * @returns {Promise<{ok: boolean, order?: {id, amount, currency, status}, error?: string, status?: number}>}
  */
 async function create({ telegramId, name, productId, variantId, locationId, quantity, currency, whitelistIp }) {
@@ -55,7 +74,7 @@ async function create({ telegramId, name, productId, variantId, locationId, quan
   return r.ok ? { ok: true, order: r.data.order } : r;
 }
 
-/** The customer was sent to the payment page; `method` ("zinipay" | "cryptomus") is shown to admins. */
+/** The customer was sent to the payment page; `method` (e.g. "zinipay") is shown to admins. */
 async function started(siteOrderId, holdMinutes = 0, method = "") {
   return call("post", `/orders/${siteOrderId}/started`, { holdMinutes, method });
 }
@@ -88,4 +107,4 @@ function isSiteProduct(productId) {
   return /^[a-f0-9]{24}$/i.test(String(productId || ""));
 }
 
-module.exports = { isConfigured, isSiteProduct, create, started, paid, failed, cancel, get };
+module.exports = { call, refreshMethods, offers, isConfigured, isSiteProduct, create, started, paid, failed, cancel, get };

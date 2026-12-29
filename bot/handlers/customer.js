@@ -5,6 +5,7 @@ const keyboards = require("../keyboards");
 const animator = require("../stepAnimator");
 const woocommerce = require("../../services/woocommerce");
 const catalog = require("../../services/ipdokan");
+const site = require("../../services/siteOrders");
 const {
   resolveItem,
   maxQuantity,
@@ -13,7 +14,7 @@ const {
   createTelegramOrder,
   startPayment,
   payLink,
-  availableGateways,
+  methodsForOrder,
   GATEWAYS,
   OrderError,
 } = require("../../services/orderService");
@@ -424,16 +425,14 @@ function registerCustomerHandlers(bot) {
         quantity: ctx.match[3],
         locationId,
       });
-      const methods = availableGateways()
-        .map((id) => ({ id, ...GATEWAYS[id] }))
-        .filter((m) => (m.currency === "USD" ? order.amountUsd > 0 : order.amount > 0));
-      if (!methods.length) throw new Error("No payment method is configured (ZiniPay / Cryptomus / SSLCommerz)");
-      // One "Pay Now" button: the checkout page asks bKash/Nagad or crypto
+      const methods = await methodsForOrder(order);
+      if (!methods.length) throw new Error("No payment method is configured (ZiniPay / Binance / Cryptomus / SSLCommerz)");
+      // One "Pay Now" button: the checkout page asks how to pay. The wallet can also pay right here.
       const totals = orderTotals(order, methods);
       return await animator.edit(
         ctx,
         strings.checkoutReady(order.productName, order.variationName, order.orderId, order.quantity, totals, order.serviceFeePercent),
-        keyboards.checkoutKeyboard(payLink(order.orderId), order.orderId, totals),
+        keyboards.checkoutKeyboard(payLink(order.orderId), order.orderId, totals, methods.find((m) => m.id === "wallet")?.amount),
       );
     } catch (err) {
       if (err instanceof OrderError) {
@@ -454,7 +453,7 @@ function registerCustomerHandlers(bot) {
   });
 
   // Payment method chosen: pay_<gateway>_<orderId> -> invoice + Pay button
-  bot.action(/^pay_(zinipay|cryptomus|sslcommerz)_(.+)$/, async (ctx) => {
+  bot.action(/^pay_(zinipay|binance|cryptomus|sslcommerz)_(.+)$/, async (ctx) => {
     await ctx.answerCbQuery("Generating payment link...");
     const [, gateway, orderId] = ctx.match;
     try {
@@ -595,6 +594,14 @@ function registerCustomerHandlers(bot) {
     const order = await Order.findOne({ orderId, telegramId, status: "pending" });
     if (!order) return false;
 
+    // Money may already have moved on the website: only cancel what is still unpaid there
+    if (order.paymentGateway === "wallet") return false;
+    if (order.paymentGateway === "binance" && order.siteOrderId) {
+      const r = await site.get(order.siteOrderId);
+      if (!r.ok || r.order.onHold || !["pending", "cancelled"].includes(r.order.status)) return false;
+      if (r.order.status === "pending" && !(await site.cancel(order.siteOrderId)).ok) return false;
+    }
+
     // Cancel website-side first. This prevents a stale payment URL from being used.
     // (Only old orders have one; ipdokan.com orders are paid via SSLCommerz.)
     if (order.wooOrderId && !order.wooOrderId.startsWith("DIRECT-")) {
@@ -604,7 +611,7 @@ function registerCustomerHandlers(bot) {
     }
 
     // Give reserved codes back to ipdokan.com's stock
-    if (order.siteOrderId) await require("../../services/siteOrders").cancel(order.siteOrderId).catch(() => {});
+    if (order.siteOrderId) await site.cancel(order.siteOrderId).catch(() => {});
 
     // Conditional update prevents overwriting a payment webhook that arrived meanwhile.
     const updated = await Order.findOneAndUpdate(

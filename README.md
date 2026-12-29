@@ -190,6 +190,17 @@ set `SERVICE_FEE_PERCENT` to override it. The quantity screen and the Mini App s
 invoice is always re-read from Cryptomus (`paid` / `paid_over`, full USD amount) before delivery. Pending
 Cryptomus orders are re-checked every minute too.
 
+**Wallet and Binance Pay** run on ipdokan.com through the bot bridge (`deploy/ipdokan-site/bot.routes.js`), so the
+bot needs no Binance keys: it offers them when `SITE_BOT_SECRET` is set and the website reports them
+(`GET /api/bot/payment-methods`).
+- The wallet belongs to the Telegram user (`telegram:<id>` in the website's ledger) and is kept in USD. It is
+  separate from a website account's wallet. Limits, BDT rate and bonus are the website's `WALLET_*` settings.
+- Customers recharge from **👛 Wallet** (bKash / Nagad, Binance Pay or Cryptomus) and pay with
+  **Pay from Wallet** in the chat or on the checkout page. If a wallet order can't be delivered, the website refunds it.
+- Binance Pay: the customer sends USDT to the shop's Pay ID and enters the Binance Order ID, which the website checks.
+  Short or wrong-coin order payments go on hold in the website admin; the bot delivers once an admin confirms.
+- The shop's nginx must proxy `/tg-bot/` to the bot (port 5001) for return pages and webhooks.
+
 **SSLCommerz** (fallback when ZiniPay isn't set up): set `GATEWAY_STORE_ID`, `GATEWAY_STORE_PASSWORD`, `GATEWAY_SANDBOX`; the IPN is
 `<APP_BASE_URL>/webhook/payment-ipn`.
 

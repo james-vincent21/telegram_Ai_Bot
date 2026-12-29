@@ -79,6 +79,9 @@ setInterval(syncCatalog, SYNC_EVERY_MS).unref();
 // Payment safety net: webhooks can be missed, so also ask ZiniPay / Cryptomus
 // about recent unpaid orders every minute (delivery happens only once).
 const Order = require('../models/Order');
+const WalletTopup = require('../models/WalletTopup');
+const walletService = require('../services/wallet');
+const { bot } = require('../bot/index');
 const { checkOrderPayment, deliverWaitingOrder } = require('./routes/webhook');
 let paymentCheckRunning = false;
 let paymentTick = 0;
@@ -99,6 +102,24 @@ async function checkPendingPayments() {
       .limit(50);
     for (const order of pending) {
       await checkOrderPayment(order).catch((err) => console.error(`[Payment poll] ${order.orderId}:`, err.message));
+    }
+    // Wallet recharges: same rhythm. The website credits them; this tells the customer.
+    const topups = await WalletTopup.find({ status: 'pending', createdAt: { $gte: since } }).sort({ createdAt: -1 }).limit(50);
+    for (const topup of topups) {
+      await walletService.settleTopup(topup, bot.telegram).catch((err) => console.error(`[Topup poll] ${topup.topupId}:`, err.message));
+    }
+    // Binance Pay / wallet orders are paid on the website; a payment on hold there can take an admin days
+    if (!fresh) {
+      const onSite = await Order.find({
+        paymentGateway: { $in: ['binance', 'wallet'] },
+        status: 'pending',
+        createdAt: { $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
+      })
+        .sort({ createdAt: -1 })
+        .limit(50);
+      for (const order of onSite) {
+        await checkOrderPayment(order).catch((err) => console.error(`[Payment poll] ${order.orderId}:`, err.message));
+      }
     }
     // Paid but waiting for codes from ipdokan.com (supplier delivery, or paid before the link existed)
     if (!fresh) {
